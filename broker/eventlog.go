@@ -235,6 +235,10 @@ func validatePostgresConfig(cfg *config) error {
 	if pc.Host == "" {
 		return fmt.Errorf("postgres host is required (broker.postgres.host)")
 	}
+	// A comma makes pgx read a failover list; the floor checks below assume one host.
+	if strings.Contains(pc.Host, ",") {
+		return fmt.Errorf("postgres host must be a single host, not a comma-separated failover list (broker.postgres.host)")
+	}
 	if pc.Database == "" {
 		return fmt.Errorf("postgres database is required (broker.postgres.database)")
 	}

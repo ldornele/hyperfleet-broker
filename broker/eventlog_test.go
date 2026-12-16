@@ -80,6 +80,15 @@ func TestPostgresConfigValidation(t *testing.T) {
 			expectError: "invalid postgres sslmode",
 		},
 		{
+			name: "comma-separated host failover list is rejected",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.host":            "/var/run/postgresql,10.0.0.5",
+				"broker.postgres.sslmode":         "disable",
+				"broker.postgres.proxy_exception": "true",
+			}),
+			expectError: "comma-separated failover list",
+		},
+		{
 			name:        "verify-full without CA bundle fails the ADR-0033 floor",
 			configMap:   testPostgresConfigWithout("broker.postgres.ca_cert_file"),
 			expectError: "ca_cert_file is required with sslmode=verify-full",
