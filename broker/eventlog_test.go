@@ -80,6 +80,73 @@ func TestPostgresConfigValidation(t *testing.T) {
 			expectError: "invalid postgres sslmode",
 		},
 		{
+			name:        "verify-full without CA bundle fails the ADR-0033 floor",
+			configMap:   testPostgresConfigWithout("broker.postgres.ca_cert_file"),
+			expectError: "ca_cert_file is required with sslmode=verify-full",
+		},
+		{
+			name:        "verify-full on a Unix-socket host is not the floor's place",
+			configMap:   testPostgresConfig(map[string]string{"broker.postgres.host": "/var/run/postgresql"}),
+			expectError: "requires a TCP hostname or IP",
+		},
+		{
+			name:        "require is never acceptable",
+			configMap:   testPostgresConfig(map[string]string{"broker.postgres.sslmode": "require"}),
+			expectError: "weaker than ADR-0033's floor",
+		},
+		{
+			name:        "verify-ca is never acceptable",
+			configMap:   testPostgresConfig(map[string]string{"broker.postgres.sslmode": "verify-ca"}),
+			expectError: "weaker than ADR-0033's floor",
+		},
+		{
+			name: "disable without a departure fails closed",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.sslmode": "disable",
+			}),
+			expectError: "does not meet ADR-0033's transport floor",
+		},
+		{
+			name: "disable passes with the dev opt-down",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.sslmode":      "disable",
+				"broker.postgres.dev_opt_down": "true",
+			}),
+		},
+		{
+			name: "disable passes with the proxy exception on a loopback host",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.host":            "127.0.0.1",
+				"broker.postgres.sslmode":         "disable",
+				"broker.postgres.proxy_exception": "true",
+			}),
+		},
+		{
+			name: "disable passes with the proxy exception on a Unix socket",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.host":            "/var/run/pgbouncer",
+				"broker.postgres.sslmode":         "disable",
+				"broker.postgres.proxy_exception": "true",
+			}),
+		},
+		{
+			name: "proxy exception outside the pod is not confined",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.sslmode":         "disable",
+				"broker.postgres.proxy_exception": "true",
+			}),
+			expectError: "ADR-0033 confinement",
+		},
+		{
+			name: "proxy exception does not accept localhost by name",
+			configMap: testPostgresConfig(map[string]string{
+				"broker.postgres.host":            "localhost",
+				"broker.postgres.sslmode":         "disable",
+				"broker.postgres.proxy_exception": "true",
+			}),
+			expectError: "ADR-0033 confinement",
+		},
+		{
 			name:        "port out of range",
 			configMap:   testPostgresConfig(map[string]string{"broker.postgres.port": "70000"}),
 			expectError: "port must be between",
@@ -131,11 +198,12 @@ func TestPostgresConfigValidation(t *testing.T) {
 
 func minimalPostgresConfig() map[string]string {
 	return map[string]string{
-		"broker.type":              "postgres",
-		"broker.postgres.host":     "localhost",
-		"broker.postgres.database": "broker",
-		"broker.postgres.user":     "broker",
-		"broker.postgres.sslmode":  "verify-full",
+		"broker.type":                  "postgres",
+		"broker.postgres.host":         "localhost",
+		"broker.postgres.database":     "broker",
+		"broker.postgres.user":         "broker",
+		"broker.postgres.sslmode":      "verify-full",
+		"broker.postgres.ca_cert_file": "/etc/pki/ca.crt",
 	}
 }
 
@@ -157,11 +225,12 @@ func testPostgresConfigWithout(keys ...string) map[string]string {
 
 func TestPostgresConfigDefaults(t *testing.T) {
 	cfg, err := buildConfigFromMap(map[string]string{
-		"broker.type":              "postgres",
-		"broker.postgres.host":     "localhost",
-		"broker.postgres.database": "broker",
-		"broker.postgres.user":     "broker",
-		"broker.postgres.sslmode":  "verify-full",
+		"broker.type":                  "postgres",
+		"broker.postgres.host":         "localhost",
+		"broker.postgres.database":     "broker",
+		"broker.postgres.user":         "broker",
+		"broker.postgres.sslmode":      "verify-full",
+		"broker.postgres.ca_cert_file": "/etc/pki/ca.crt",
 	})
 	require.NoError(t, err)
 
@@ -197,12 +266,16 @@ func TestPostgresDurationHelpersFallBackOnGarbage(t *testing.T) {
 
 // An unquoted empty password would swallow the following sslmode token.
 func TestPostgresDSNEmptyPasswordQuoted(t *testing.T) {
+	// The dev opt-down keeps the DSN free of sslrootcert, so pgx's
+	// ParseConfig never reads a CA file: this test exercises DSN quoting,
+	// not TLS.
 	cfg, err := buildConfigFromMap(map[string]string{
-		"broker.type":              "postgres",
-		"broker.postgres.host":     "localhost",
-		"broker.postgres.database": "event_store",
-		"broker.postgres.user":     "event_store_app",
-		"broker.postgres.sslmode":  "verify-full",
+		"broker.type":                  "postgres",
+		"broker.postgres.host":         "localhost",
+		"broker.postgres.database":     "event_store",
+		"broker.postgres.user":         "event_store_app",
+		"broker.postgres.sslmode":      "disable",
+		"broker.postgres.dev_opt_down": "true",
 	})
 	require.NoError(t, err)
 	pc := cfg.Broker.Postgres
@@ -223,19 +296,23 @@ func TestPostgresDSNEmptyPasswordQuoted(t *testing.T) {
 	unquoted := strings.Replace(dsn, "password=''", "password=", 1)
 	parsedUnquoted, err := pgxpool.ParseConfig(unquoted)
 	require.NoError(t, err)
-	assert.Equal(t, "sslmode=verify-full", parsedUnquoted.ConnConfig.Password,
+	assert.Equal(t, "sslmode=disable", parsedUnquoted.ConnConfig.Password,
 		"pgx must still exhibit the token-swallowing behavior this quoting guards")
 }
 
 func TestPostgresDSNEscaping(t *testing.T) {
+	// The dev opt-down keeps the DSN free of sslrootcert, so pgx's
+	// ParseConfig never reads a CA file: this test exercises DSN escaping,
+	// not TLS.
 	cfg, err := buildConfigFromMap(map[string]string{
-		"broker.type":              "postgres",
-		"broker.postgres.host":     "db.internal",
-		"broker.postgres.port":     "5432",
-		"broker.postgres.database": "event_store",
-		"broker.postgres.user":     "event_store_app",
-		"broker.postgres.password": "p@ss word='quoted'",
-		"broker.postgres.sslmode":  "verify-full",
+		"broker.type":                  "postgres",
+		"broker.postgres.host":         "db.internal",
+		"broker.postgres.port":         "5432",
+		"broker.postgres.database":     "event_store",
+		"broker.postgres.user":         "event_store_app",
+		"broker.postgres.password":     "p@ss word='quoted'",
+		"broker.postgres.sslmode":      "disable",
+		"broker.postgres.dev_opt_down": "true",
 	})
 	require.NoError(t, err)
 	pc := cfg.Broker.Postgres
@@ -261,12 +338,13 @@ func TestPostgresDSNEscaping(t *testing.T) {
 	// with a single quote — round-trips through the escaped, quoted form.
 	for _, password := range []string{`back\slash`, `mix\'ed"`} {
 		cfg, err := buildConfigFromMap(map[string]string{
-			"broker.type":              "postgres",
-			"broker.postgres.host":     "db.internal",
-			"broker.postgres.database": "event_store",
-			"broker.postgres.user":     "event_store_app",
-			"broker.postgres.password": password,
-			"broker.postgres.sslmode":  "verify-full",
+			"broker.type":                  "postgres",
+			"broker.postgres.host":         "db.internal",
+			"broker.postgres.database":     "event_store",
+			"broker.postgres.user":         "event_store_app",
+			"broker.postgres.password":     password,
+			"broker.postgres.sslmode":      "disable",
+			"broker.postgres.dev_opt_down": "true",
 		})
 		require.NoError(t, err)
 		parsed, err := pgxpool.ParseConfig(cfg.Broker.Postgres.dsn())

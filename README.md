@@ -327,8 +327,10 @@ Connection settings are discrete fields assembled into the DSN by the library:
 - **`broker.postgres.port`** (default: `5432`)
 - **`broker.postgres.database`** (required): database name (typically `event_store`)
 - **`broker.postgres.user`** (required) / **`broker.postgres.password`**: credentials (an empty password is allowed)
-- **`broker.postgres.sslmode`** (required, no default): one of `disable`, `require`, `verify-ca`, `verify-full`
-- **`broker.postgres.ca_cert_file`**: path to the CA bundle, sent as `sslrootcert` when set
+- **`broker.postgres.sslmode`** (required, no default): `verify-full` (ADR-0033's transport floor), or `disable` via one of the two sanctioned departures below; `require` and `verify-ca` are rejected in every deployment — `require` encrypts without verifying the server, `verify-ca` skips the hostname check
+- **`broker.postgres.ca_cert_file`** (required with `sslmode: verify-full`): path to the CA bundle (the connection Secret's `ca.crt` key), sent as `sslrootcert`
+- **`broker.postgres.dev_opt_down`** (default: `false`): admits `sslmode: disable` for ephemeral local development only (kind's embedded PostgreSQL, testcontainers). Production deployments must not set it; shipped chart defaults stay at the floor, so production cannot enable it through values
+- **`broker.postgres.proxy_exception`** (default: `false`): admits `sslmode: disable` for ADR-0033's proxy-terminated TLS exception — the unverified hop must stay in the pod (`host` must be a loopback IP or a Unix-socket path; `localhost` by name is not accepted), and the proxy must verify PostgreSQL with `verify-full` and a trusted CA. The confinement is validated at startup; verifying the proxy's own connection and documenting the boundary stay the deployment's responsibility
 
 Behavior settings:
 

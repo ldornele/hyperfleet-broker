@@ -698,6 +698,8 @@ func TestPostgresEnvOnlyConfig(t *testing.T) {
 	t.Setenv("BROKER_POSTGRES_USER", "event_store_app")
 	t.Setenv("BROKER_POSTGRES_PASSWORD", "secret")
 	t.Setenv("BROKER_POSTGRES_SSLMODE", "verify-full")
+	t.Setenv("BROKER_POSTGRES_CA_CERT_FILE", "/etc/pki/ca.crt")
+	t.Setenv("BROKER_POSTGRES_DEV_OPT_DOWN", "true")
 
 	cfg, err := loadConfig()
 	require.NoError(t, err)
@@ -707,6 +709,8 @@ func TestPostgresEnvOnlyConfig(t *testing.T) {
 	assert.Equal(t, "event_store_app", cfg.Broker.Postgres.User)
 	assert.Equal(t, "secret", cfg.Broker.Postgres.Password)
 	assert.Equal(t, "verify-full", cfg.Broker.Postgres.SSLMode)
+	assert.Equal(t, "/etc/pki/ca.crt", cfg.Broker.Postgres.CACertFile)
+	assert.True(t, cfg.Broker.Postgres.DevOptDown)
 
 	fromMap, err := buildConfigFromMap(map[string]string{})
 	require.NoError(t, err)

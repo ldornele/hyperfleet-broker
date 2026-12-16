@@ -12,6 +12,10 @@ broker:
     # Container-local example connection; real deployments use verify-full
     # with a CA bundle (ca_cert_file).
     sslmode: disable
+    # Kind's embedded PostgreSQL / docker-compose serves no TLS: the dev
+    # opt-down is the sanctioned ADR-0033 departure for this ephemeral
+    # local development. Production deployments must not set it.
+    dev_opt_down: true
 
 subscriber:
   parallelism: 10

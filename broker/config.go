@@ -183,6 +183,7 @@ var postgresEnvKeys = []string{
 	"broker.postgres.database", "broker.postgres.user",
 	"broker.postgres.password", "broker.postgres.sslmode",
 	"broker.postgres.ca_cert_file", "broker.postgres.pool_max_conns",
+	"broker.postgres.dev_opt_down", "broker.postgres.proxy_exception",
 	"broker.postgres.poll_interval", "broker.postgres.fetch_cooldown",
 	"broker.postgres.batch_size", "broker.postgres.grace_period",
 	"broker.postgres.lease_duration", "broker.postgres.max_attempts",

@@ -73,14 +73,25 @@ broker:
   # PostgreSQL Configuration (event log backend)
   # Discrete connection fields assembled into the DSN by the library;
   # the schema must already exist, and sslmode has no default.
+  # ADR-0033 transport floor: sslmode must be verify-full with a CA bundle.
+  # sslmode=disable is admitted only through one of the two departures
+  # below; require and verify-ca are rejected in every deployment.
   postgres:
     host: postgres.database.svc
     port: 5432
     database: event_store
     user: event_store_app
     password: ""             # empty is allowed
-    sslmode: verify-full     # required: disable, require, verify-ca, or verify-full
+    sslmode: verify-full     # required: verify-full, or disable via a departure below
     ca_cert_file: /etc/pki/ca.crt
+    # dev_opt_down admits sslmode=disable for ephemeral local development
+    # only (kind's embedded PostgreSQL, testcontainers). Production
+    # deployments must not set it; shipped chart defaults stay at the floor.
+    dev_opt_down: false
+    # proxy_exception admits sslmode=disable for a same-pod proxy or
+    # connection pooler: host must be a loopback IP or Unix-socket path,
+    # and the proxy must verify PostgreSQL (ADR-0033's confinement).
+    proxy_exception: false
 
     # Pool and behavior settings (defaults shown)
     pool_max_conns: 10       # pgx connection pool size

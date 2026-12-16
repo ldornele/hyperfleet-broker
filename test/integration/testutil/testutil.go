@@ -129,14 +129,19 @@ func BuildPostgresConfigMap(dsn string) map[string]string {
 		}
 	}
 	return map[string]string{
-		"broker.type":              brokerTypePostgres,
-		"subscriber.parallelism":   "1",
-		"broker.postgres.host":     pgCfg.Host,
-		"broker.postgres.port":     strconv.Itoa(int(pgCfg.Port)),
-		"broker.postgres.database": pgCfg.Database,
-		"broker.postgres.user":     pgCfg.User,
-		"broker.postgres.password": pgCfg.Password,
-		"broker.postgres.sslmode":  sslmode,
+		"broker.type": brokerTypePostgres,
+		// testcontainers PostgreSQL is ephemeral local development — the
+		// sanctioned dev opt-down of ADR-0033 (kind's embedded PostgreSQL
+		// and testcontainers), so the disable-mode container connections
+		// pass the transport floor.
+		"broker.postgres.dev_opt_down": "true",
+		"subscriber.parallelism":       "1",
+		"broker.postgres.host":         pgCfg.Host,
+		"broker.postgres.port":         strconv.Itoa(int(pgCfg.Port)),
+		"broker.postgres.database":     pgCfg.Database,
+		"broker.postgres.user":         pgCfg.User,
+		"broker.postgres.password":     pgCfg.Password,
+		"broker.postgres.sslmode":      sslmode,
 	}
 }
 

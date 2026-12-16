@@ -18,7 +18,9 @@ import (
 //
 // It reads configuration the same way as NewPublisher and NewSubscriber:
 // broker.yaml, environment variables, or configMap. With the runtime's
-// broker.yaml, it uses the same host, database, sslmode, and CA file.
+// broker.yaml, it uses the same host, database, sslmode, and CA file, and
+// it enforces ADR-0033's transport floor through the same validation as
+// the runtime (see validatePostgresTransportFloor).
 // broker.type must be postgres. The configured user must be
 // event_store_migrate; set it with BROKER_POSTGRES_USER and
 // BROKER_POSTGRES_PASSWORD from the migration Secret.
@@ -39,6 +41,12 @@ func MigrateEventStore(ctx context.Context, log *slog.Logger, configMap ...map[s
 	}
 	if cfg.Broker.Type != brokerTypePostgres {
 		return fmt.Errorf("event_store migrations require broker.type %q, got %q", brokerTypePostgres, cfg.Broker.Type)
+	}
+	// validatePostgresConfig enforces ADR-0033's transport floor here too,
+	// so the migration connection fails closed exactly like the runtime
+	// pools — before any connection opens.
+	if err = validatePostgresConfig(cfg); err != nil {
+		return err
 	}
 
 	pc := cfg.Broker.Postgres

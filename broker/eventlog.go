@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"regexp"
 	"strings"
 	"sync"
@@ -85,6 +86,19 @@ type postgresConfig struct {
 	// MaxAttempts is the number of delivery attempts, per (topic,
 	// subscription, sequence), before an event is skipped.
 	MaxAttempts int `mapstructure:"max_attempts" json:"max_attempts"`
+	// DevOptDown acknowledges a departure from ADR-0033's transport floor:
+	// it admits sslmode=disable for ephemeral local development only
+	// (kind's embedded PostgreSQL, testcontainers). Production deployments
+	// must not set it; shipped chart defaults stay at the floor, so a
+	// production deployment cannot enable it through values.
+	DevOptDown bool `mapstructure:"dev_opt_down" json:"dev_opt_down"`
+	// ProxyException admits sslmode=disable for the proxy-terminated TLS
+	// exception of ADR-0033: the unverified hop must stay in the pod
+	// (loopback IP or Unix-socket host), and the proxy must verify
+	// PostgreSQL. The confinement is checked; what code cannot check —
+	// the proxy verifying PostgreSQL and the deployment documenting the
+	// boundary — stays the deployment's responsibility.
+	ProxyException bool `mapstructure:"proxy_exception" json:"proxy_exception"`
 }
 
 const redactedValue = "**REDACTED**"
@@ -230,10 +244,8 @@ func validatePostgresConfig(cfg *config) error {
 	if pc.SSLMode == "" {
 		return fmt.Errorf("postgres sslmode is required (broker.postgres.sslmode)")
 	}
-	switch pc.SSLMode {
-	case "disable", "require", "verify-ca", "verify-full":
-	default:
-		return fmt.Errorf("invalid postgres sslmode %q: one of disable, require, verify-ca, verify-full", pc.SSLMode)
+	if err := validatePostgresTransportFloor(&pc); err != nil {
+		return err
 	}
 	if pc.Port < 0 || pc.Port > maxPostgresPort {
 		return fmt.Errorf(
@@ -270,6 +282,108 @@ func validatePostgresConfig(cfg *config) error {
 		}
 	}
 	return nil
+}
+
+// sslmode values recognized by the transport floor. Modes weaker than the
+// floor — require and verify-ca — are never acceptable.
+const (
+	sslModeVerifyFull = "verify-full"
+	sslModeDisable    = "disable"
+	sslModeRequire    = "require"
+	sslModeVerifyCA   = "verify-ca"
+)
+
+// isLoopbackOrSocket reports whether the host confines a connection to the
+// pod: a loopback IP address (any 127.0.0.0/8 or ::1) or a Unix socket path
+// (PostgreSQL DSN hosts starting with '/'). "localhost" is deliberately not
+// accepted: it is a name resolved at connect time, so the code cannot
+// verify where it points.
+func isLoopbackOrSocket(host string) bool {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.HasPrefix(host, "/")
+}
+
+// validatePostgresTransportFloor enforces ADR-0033's transport-security
+// floor as a flat mode dispatch: verify-full (the floor, checked by
+// validateVerifyFull) or disable (whose two sanctioned departures — the dev
+// opt-down and the proxy-terminated TLS exception — are checked by
+// validateDisableDeparture). What the proxy exception cannot check here —
+// the proxy verifying PostgreSQL, and the deployment documenting the
+// boundary — stays the deployment's responsibility. Modes weaker than the
+// floor — require and verify-ca — are never acceptable: require encrypts
+// without authenticating the server, verify-ca skips the hostname check.
+//
+// Validation runs on the effective settings at config load, before any
+// connection opens: NewPublisher, NewSubscriber, and MigrateEventStore all
+// pass through validatePostgresConfig, so the runtime pools and the
+// migration connection both fail closed.
+func validatePostgresTransportFloor(pc *postgresConfig) error {
+	switch pc.SSLMode {
+	case sslModeVerifyFull:
+		return validateVerifyFull(pc)
+	case sslModeDisable:
+		return validateDisableDeparture(pc)
+	case sslModeRequire, sslModeVerifyCA:
+		return fmt.Errorf(
+			"broker.postgres.sslmode=%s is weaker than ADR-0033's floor (%s):"+
+				" require encrypts without verifying the server, verify-ca skips"+
+				" the hostname check; use %s with broker.postgres.ca_cert_file",
+			pc.SSLMode, sslModeVerifyFull, sslModeVerifyFull)
+	default:
+		return fmt.Errorf(
+			"invalid postgres sslmode %q: one of disable, require, verify-ca, verify-full",
+			pc.SSLMode)
+	}
+}
+
+// validateVerifyFull enforces the floor mode's own requirements: a TCP
+// destination (PostgreSQL offers no TLS on a Unix-domain socket, so there
+// is nothing to verify — sockets belong to the proxy exception) and a CA
+// bundle to verify against.
+func validateVerifyFull(pc *postgresConfig) error {
+	if strings.HasPrefix(pc.Host, "/") {
+		return fmt.Errorf(
+			"broker.postgres.sslmode=%s requires a TCP hostname or IP: Unix-socket"+
+				" paths are valid only with %s and the proxy exception"+
+				" (broker.postgres.proxy_exception)",
+			sslModeVerifyFull, sslModeDisable)
+	}
+	if pc.CACertFile == "" {
+		return fmt.Errorf(
+			"broker.postgres.ca_cert_file is required with sslmode=%s (ADR-0033):"+
+				" the CA bundle comes from the connection Secret's ca.crt key",
+			sslModeVerifyFull)
+	}
+	return nil
+}
+
+// validateDisableDeparture enforces the two departures ADR-0033 sanctions
+// for sslmode=disable: the dev opt-down (explicitly acknowledged, ephemeral
+// local development only) and the proxy-terminated TLS exception (confined
+// to a loopback IP or Unix-socket host so the unverified hop cannot leave
+// the pod). Anything else under disable fails closed against the floor.
+func validateDisableDeparture(pc *postgresConfig) error {
+	switch {
+	case pc.DevOptDown:
+		return nil
+	case pc.ProxyException && isLoopbackOrSocket(pc.Host):
+		return nil
+	case pc.ProxyException:
+		return fmt.Errorf(
+			"broker.postgres.proxy_exception requires the unverified hop to stay"+
+				" in the pod: broker.postgres.host must be a loopback IP or a Unix"+
+				" socket path, got %q (ADR-0033 confinement)", pc.Host)
+	default:
+		return fmt.Errorf(
+			"broker.postgres.sslmode=%s does not meet ADR-0033's transport floor"+
+				" (%s with a trusted CA bundle); set broker.postgres.dev_opt_down=true"+
+				" only for ephemeral local development (kind's embedded PostgreSQL,"+
+				" testcontainers), or broker.postgres.proxy_exception=true with a"+
+				" loopback/Unix-socket host for a same-pod proxy",
+			sslModeDisable, sslModeVerifyFull)
+	}
 }
 
 // rollbackTx rolls back an event log transaction unless it already
