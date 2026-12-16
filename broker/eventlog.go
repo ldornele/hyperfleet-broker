@@ -28,6 +28,7 @@ import (
 
 	"github.com/cloudevents/sdk-go/v2/event"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -345,9 +346,10 @@ func validatePostgresTransportFloor(pc *postgresConfig) error {
 // validateVerifyFull enforces the floor mode's own requirements: a TCP
 // destination (PostgreSQL offers no TLS on a Unix-domain socket, so there
 // is nothing to verify — sockets belong to the proxy exception) and a CA
-// bundle to verify against.
+// bundle to verify against. pgconn's own destination check decides what
+// is TCP, so Windows drive-letter paths are rejected like Unix sockets.
 func validateVerifyFull(pc *postgresConfig) error {
-	if strings.HasPrefix(pc.Host, "/") {
+	if network, _ := pgconn.NetworkAddress(pc.Host, uint16(pc.port())); network != "tcp" {
 		return fmt.Errorf(
 			"broker.postgres.sslmode=%s requires a TCP hostname or IP: Unix-socket"+
 				" paths are valid only with %s and the proxy exception"+

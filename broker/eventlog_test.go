@@ -99,6 +99,13 @@ func TestPostgresConfigValidation(t *testing.T) {
 			expectError: "requires a TCP hostname or IP",
 		},
 		{
+			// pgconn reads a Windows drive-letter path as a Unix-socket
+			// destination; the floor must reject it before connect.
+			name:        "verify-full on a Windows drive-letter path is not a TCP destination",
+			configMap:   testPostgresConfig(map[string]string{"broker.postgres.host": `C:\pg`}),
+			expectError: "requires a TCP hostname or IP",
+		},
+		{
 			name:        "require is never acceptable",
 			configMap:   testPostgresConfig(map[string]string{"broker.postgres.sslmode": "require"}),
 			expectError: "weaker than ADR-0033's floor",
